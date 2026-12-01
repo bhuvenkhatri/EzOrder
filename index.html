@@ -1151,8 +1151,8 @@ async function buildPdf(D){
   const T=(s,x,y,o={})=>{doc.setFont('helvetica',o.b?'bold':'normal');doc.setFontSize((o.sz||8)*fk);doc.setTextColor(...(o.c||[0,0,0]));doc.text(String(s),x,ty(y),{align:o.a||'center',baseline:'middle'})};
   const line=(x1,y1,x2,y2)=>doc.line(x1,ty(y1),x2,ty(y2)), R=(x,y,w,h,st)=>doc.rect(x,ty(y),w,h*g,st);
   const fitW=(w,sz)=>t=>{doc.setFont('helvetica','bold');doc.setFontSize((sz||8)*fk);return doc.getTextWidth(t)<=w};
-  const pic=(buf,asp,cx,cy,cw,ch,fmt)=>{ch*=g; let w=cw,h=cw/asp; if(h>ch){h=ch;w=ch*asp}
-    doc.addImage(new Uint8Array(buf),fmt||'JPEG',cx+(cw-w)/2,ty(cy)+(ch-h)/2,w,h)};
+  const jobs=[], pic=(buf,asp,cx,cy,cw,ch,fmt)=>{ch*=g; let w=cw,h=cw/asp; if(h>ch){h=ch;w=ch*asp}
+    jobs.push({buf,fmt:fmt||'JPEG',x:cx+(cw-w)/2,y:ty(cy)+(ch-h)/2,w,h,pg:doc.getNumberOfPages()})};
   const at=await Promise.all(D.styles.map((s,i)=>kindOf(D,s)==='std'&&pl.gs[i]!==1?picsAt(s,pl.gs[i]):null));
   const drawStd=(s,y0,i)=>{const X=XS, nc=X.length-1, TC=nc-1, mid=c=>(X[c]+X[c+1])/2, ry=r=>y0+(r+.5)*rh;
     const pfit=fitW(X[4]-X[3]-5);
@@ -1206,10 +1206,26 @@ async function buildPdf(D){
   at0(yp); y=M+6; if(ty(y+16)>BOT){doc.addPage();at0(M);y=M}
   if(D.mode==='std'){const X=XS; T('GRAND TOTAL',X[3]+2,y+8,{a:'left',b:1,sz:9}); T(D.grand,(X[4]+X[3+D.m+1])/2,y+8,{b:1,sz:9})}
   else{const X=XP, TC=X.length-2; T('GRAND TOTAL',X[3]-3,y+8,{a:'right',b:1,sz:9}); T(D.grand,(X[4]+X[TC])/2,y+8,{b:1,sz:9})}
+  // pictures: each one scaled to what the page needs (PDF_DPI), JPEG, and stored once even if it is used again
+  const done=new Map(); let nid=0;
+  for(const j of jobs){
+    const px=Math.ceil(Math.max(j.w,j.h)/72*PDF_DPI), key=j.buf;
+    let e=done.get(key); if(!e||e.px<px){e={px,data:await pdfPic(j.buf,j.fmt,px),id:'p'+(nid++)}; done.set(key,e)}
+    doc.setPage(j.pg); doc.addImage(e.data,'JPEG',j.x,j.y,j.w,j.h,e.id,'FAST');
+  }
   pageNums(doc);
   return doc.output('blob');
 }
 
+// a picture for the PDF: longest side at most `px` pixels, JPEG (white behind see-through parts)
+const PDF_DPI=220;
+async function pdfPic(buf,fmt,px){
+  const bm=await createImageBitmap(new Blob([buf])), k=Math.min(1,px/Math.max(bm.width,bm.height));
+  if(k===1&&fmt==='JPEG'&&buf.byteLength<250e3){bm.close&&bm.close(); return new Uint8Array(buf)}
+  const c=document.createElement('canvas'); c.width=Math.max(1,Math.round(bm.width*k)); c.height=Math.max(1,Math.round(bm.height*k));
+  const x=c.getContext('2d'); x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height); x.drawImage(bm,0,0,c.width,c.height); bm.close&&bm.close();
+  const b=await new Promise(r=>c.toBlob(r,'image/jpeg',.85)); return new Uint8Array(await b.arrayBuffer());
+}
 // page numbers, only when the sheet runs to more than one page
 function pageNums(doc){
   const n=doc.getNumberOfPages(); if(n<2)return;
